@@ -2303,3 +2303,11 @@ def start_server_daemon(host='0.0.0.0', port=PORT):
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     return server
+
+
+# --- ENCRYPTED ACTIVITY LOG INGEST (ADDITIVE) ---
+# Registered separately so none of the existing routes, commands, or functions
+# are modified.
+from activity_api import activity_bp as _activity_bp  # noqa: E402
+
+flask_app.register_blueprint(_activity_bp)
