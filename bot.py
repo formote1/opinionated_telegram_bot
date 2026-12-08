@@ -120,7 +120,7 @@ def create_application():
     app.add_handler(CallbackQueryHandler(handle_next_episode_callback, pattern="^next_ep_"))
 
     # --- Admin & Management Handlers ---
-    app.add_handler(CommandHandler("activity", activity_command))
+    app.add_handler(CommandHandler(["activity", "activities"], activity_command))
     app.add_handler(CommandHandler("stats", get_stats))
     app.add_handler(CommandHandler("export", export_data))
     app.add_handler(CommandHandler("user", user_command_router))
