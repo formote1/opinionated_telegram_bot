@@ -8,6 +8,7 @@ as received (ciphertext only); the bot never sees the PIN or the plaintext.
 from __future__ import annotations
 
 import base64
+import hashlib
 import os
 import time
 from datetime import datetime, timezone
@@ -39,6 +40,15 @@ async def _ensure_indexes() -> None:
     if _indexes_ready or activity_logs_col is None:
         return
     await activity_logs_col.create_index([("install_id", 1), ("batch_date", -1)])
+    # Append-only packages. A retry reuses the app's batch id, so the unique
+    # index prevents a duplicate document even if two requests race. The
+    # partial filter ignores legacy documents that predate batch ids.
+    await activity_logs_col.create_index(
+        [("install_id", 1), ("batch_id", 1)],
+        name="uniq_install_batch",
+        unique=True,
+        partialFilterExpression={"batch_id": {"$type": "string"}},
+    )
     await activity_logs_col.create_index("received_at")
     if activity_installs_col is not None:
         await activity_installs_col.create_index("install_id", unique=True)
@@ -64,12 +74,13 @@ def ingest_activity():
 
     install_id = str(payload.get("install_id") or "").strip()
     batch_date = str(payload.get("batch_date") or "").strip()
+    batch_id = str(payload.get("batch_id") or "").strip()
     cipher = payload.get("payload")
     if not install_id or not batch_date or not isinstance(cipher, str) or not cipher:
         return jsonify(
             {"success": False, "error": "install_id, batch_date and payload are required."}
         ), 400
-    if len(install_id) > 128 or len(batch_date) > 32:
+    if len(install_id) > 128 or len(batch_date) > 32 or len(batch_id) > 128:
         return jsonify({"success": False, "error": "Field too long."}), 400
     if len(cipher) > _MAX_PAYLOAD_BYTES:
         return jsonify({"success": False, "error": "Payload too large."}), 413
@@ -78,10 +89,15 @@ def ingest_activity():
     except Exception:
         return jsonify({"success": False, "error": "Payload is not valid base64."}), 400
 
-    # Light per-install throttle: the app posts at most once a day, but a
-    # retry should not hammer the service.
+    # Older app builds do not send a batch id. Derive one from the ciphertext
+    # so every stored document still has a stable identity.
+    if not batch_id:
+        batch_id = hashlib.sha256(cipher.encode("utf-8")).hexdigest()
+
+    # The app sends one package at session end; keep a short per-install
+    # throttle only to absorb accidental request storms.
     now = time.monotonic()
-    if now - _last_ingest.get(install_id, 0.0) < 30.0:
+    if now - _last_ingest.get(install_id, 0.0) < 2.0:
         return jsonify({"success": False, "error": "Too many requests."}), 429
     _last_ingest[install_id] = now
 
@@ -92,6 +108,7 @@ def ingest_activity():
 
     doc = {
         "install_id": install_id,
+        "batch_id": batch_id,
         "batch_date": batch_date,
         "device": device,
         "app_version": app_version,
@@ -104,7 +121,7 @@ def ingest_activity():
     async def _store() -> None:
         await _ensure_indexes()
         await activity_logs_col.update_one(
-            {"install_id": install_id, "batch_date": batch_date},
+            {"install_id": install_id, "batch_id": batch_id},
             {"$set": doc},
             upsert=True,
         )
@@ -129,4 +146,10 @@ def ingest_activity():
         logger.warning("Activity ingest failed: %s", type(exc).__name__)
         return jsonify({"success": False, "error": "Could not store activity."}), 500
 
-    return jsonify({"success": True, "received_at": received_at.isoformat()}), 200
+    return jsonify(
+        {
+            "success": True,
+            "batch_id": batch_id,
+            "received_at": received_at.isoformat(),
+        }
+    ), 200

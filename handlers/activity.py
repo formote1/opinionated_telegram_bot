@@ -29,18 +29,24 @@ def _is_admin(update: Update) -> bool:
 
 
 def _batch_obj(doc: dict) -> dict:
-    return {
-        key: doc.get(key)
-        for key in (
-            "install_id",
-            "batch_date",
-            "device",
-            "app_version",
-            "format",
-            "payload",
-        )
-        if doc.get(key) is not None
-    }
+    batch = {}
+    for key in (
+        "install_id",
+        "batch_id",
+        "batch_date",
+        "device",
+        "app_version",
+        "format",
+        "payload",
+        "received_at",
+    ):
+        value = doc.get(key)
+        if value is None:
+            continue
+        if isinstance(value, datetime):
+            value = value.isoformat()
+        batch[key] = value
+    return batch
 
 
 async def _summary_text() -> str:
@@ -113,7 +119,7 @@ async def _export(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     total_parts = len(parts)
     for index, part in enumerate(parts, start=1):
         archive = {
-            "v": 1,
+            "v": 2,
             "exported_at": exported_at,
             "part": index,
             "parts": total_parts,
